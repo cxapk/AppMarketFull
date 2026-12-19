@@ -35,6 +35,11 @@ kotlin {
     }
 }
 
+val localProperties = Properties()
+runCatching { rootProject.file("local.properties").reader(Charsets.UTF_8).use(localProperties::load) }
+// 未配置签名密钥时 release 构建保持未签名输出（unsigned APK）
+val signingKeystorePath = (localProperties.getProperty("KEYSTORE_PATH") ?: System.getenv("KEYSTORE_PATH"))?.takeIf { it.isNotBlank() }
+
 android {
     namespace = ProjectConfig.PACKAGE_NAME
     compileOptions {
@@ -61,22 +66,17 @@ android {
         }
     }
 
-    val properties = Properties()
-    runCatching { project.rootProject.file("local.properties").reader(Charsets.UTF_8).use(properties::load) }
-    val keystorePath = properties.getProperty("KEYSTORE_PATH") ?: System.getenv("KEYSTORE_PATH")
-    val keystorePwd = properties.getProperty("KEYSTORE_PASS") ?: System.getenv("KEYSTORE_PASS")
-    val alias = properties.getProperty("KEY_ALIAS") ?: System.getenv("KEY_ALIAS")
-    val pwd = properties.getProperty("KEY_PASSWORD") ?: System.getenv("KEY_PASSWORD")
+    val keystorePwd = localProperties.getProperty("KEYSTORE_PASS") ?: System.getenv("KEYSTORE_PASS")
+    val alias = localProperties.getProperty("KEY_ALIAS") ?: System.getenv("KEY_ALIAS")
+    val pwd = localProperties.getProperty("KEY_PASSWORD") ?: System.getenv("KEY_PASSWORD")
     signingConfigs {
-        if (keystorePath != null) {
+        if (signingKeystorePath != null) {
             register("github") {
-                storeFile = file(keystorePath)
+                storeFile = file(signingKeystorePath)
                 storePassword = keystorePwd
                 keyAlias = alias
                 keyPassword = pwd
             }
-        } else {
-            register("release")
         }
         configureEach {
             enableV1Signing = false
@@ -92,10 +92,11 @@ android {
             isShrinkResources = true
             vcsInfo.include = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules-android.pro")
-            signingConfig = signingConfigs.getByName(if (keystorePath != null) "github" else "debug")
+            // 不配置签名（不指定 debug 兜底），未提供密钥时由 AGP 产出 unsigned APK
+            if (signingKeystorePath != null) signingConfig = signingConfigs.getByName("github")
         }
         debug {
-            if (keystorePath != null) signingConfig = signingConfigs.getByName("github")
+            if (signingKeystorePath != null) signingConfig = signingConfigs.getByName("github")
         }
     }
 
@@ -135,7 +136,12 @@ androidComponents {
         variant.outputs.forEach { output ->
             (output as? VariantOutputImpl)?.outputFileName?.set(
                 output.versionName.zip(output.versionCode) { versionName, versionCode ->
-                    "${ProjectConfig.APP_NAME}-v${versionName}(${versionCode})${if (variant.buildType == "debug") "_debug" else ""}.apk"
+                    val suffix = when {
+                        variant.buildType == "debug" -> "_debug"
+                        variant.buildType == "release" && signingKeystorePath == null -> "-unsigned"
+                        else -> ""
+                    }
+                    "${ProjectConfig.APP_NAME}-v${versionName}(${versionCode})${suffix}.apk"
                 }
             )
         }
